@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# kids/update - bring the kids build up to date with upstream and release it.
+#
+# Exit codes: 0 released or nothing new; 1 precondition failed; 2 rebase
+# conflict; 3 build or check failed; 4 release failed.
+set -euo pipefail
+
+POLL_SECONDS="${KIDS_POLL_SECONDS:-30}"
+MAX_POLLS=20
+
+say() { printf '%s\n' "$*"; }
+die() { local code="$1"; shift; printf '%s\n' "$@"; exit "$code"; }
+
+PUBLISHED_NOTE="Nothing was published."
+on_error() {
+  printf 'Something unexpected went wrong (step at line %s of kids/update). %s\n' "$1" "$PUBLISHED_NOTE" >&2
+  printf 'Check the message above, then run kids/update again.\n' >&2
+  exit 1
+}
+trap 'on_error $LINENO' ERR
+
+# 1. Preconditions.
+for tool in git gh jq; do
+  command -v "$tool" >/dev/null 2>&1 || die 1 "The tool '$tool' is not installed or not on PATH. Install it and run kids/update again."
+done
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || die 1 "This is not a git repository. Run kids/update from inside the Max+ folder."
+cd "$root"
+
+remotes="$(git remote)"
+for remote in upstream origin; do
+  grep -qx "$remote" <<<"$remotes" || die 1 "The git remote '$remote' is missing. Add it, then run kids/update again."
+done
+
+branch="$(git symbolic-ref --short -q HEAD || true)"
+[ "$branch" = "kids" ] || die 1 "You are on '${branch:-no branch}', not 'kids'. Run: git checkout kids"
+
+[ -z "$(git status --porcelain)" ] || die 1 "There are uncommitted changes. Commit or discard them, then run kids/update again."
+
+for d in rebase-merge rebase-apply; do
+  [ ! -d "$(git rev-parse --git-path "$d")" ] || die 1 "A rebase is already in progress. Finish it (git rebase --continue) or give up (git rebase --abort), then run kids/update again."
+done
+
+# gh must talk to the fork, never to upstream: take owner/name from origin.
+origin_url="$(git config --get remote.origin.url)"
+repo="$(printf '%s' "$origin_url" | sed -nE 's#^(https://|git@|ssh://git@)github\.com[:/]+([^/]+/[^/]+)$#\2#p' | sed -E 's#\.git$##')"
+[ -n "$repo" ] || die 1 "Could not tell the GitHub name of the 'origin' remote ($origin_url)."
+gh_repo=(-R "$repo")
+
+# 2. Fetch.
+git fetch upstream main || die 1 "Could not download from upstream. Check your internet connection. $PUBLISHED_NOTE"
+if ! git fetch origin kids; then
+  # A brand-new fork has no kids branch yet; anything else is a real failure.
+  heads="$(git ls-remote --heads origin kids)" || die 1 "Could not reach your fork on GitHub. Check your internet connection. $PUBLISHED_NOTE"
+  [ -z "$heads" ] || die 1 "Could not download the kids branch from your fork. $PUBLISHED_NOTE"
+fi
+
+# 3. Rebase onto upstream.
+if ! git rebase upstream/main; then
+  say ""
+  say "Conflicted files:"
+  git diff --name-only --diff-filter=U
+  say ""
+  say "The channel block could not be re-applied automatically. Nothing was published."
+  say "Fix the files above, then run: git add <files> && git rebase --continue && kids/update"
+  say "To give up and go back: git rebase --abort"
+  exit 2
+fi
+
+# 4. Work out the tag.
+sha="$(git rev-parse HEAD)"
+version="$(jq -r .version package.json)"
+{ [ -n "$version" ] && [ "$version" != "null" ]; } || die 1 "Could not read the version from package.json. $PUBLISHED_NOTE"
+tag="kids-${version}-${sha:0:7}"
+
+# 5. Already released?
+if release_url="$(gh release view "$tag" "${gh_repo[@]}" --json url -q .url 2>/dev/null)"; then
+  say "Nothing new: $release_url"
+  exit 0
+fi
+
+# 6. Publish the branch to the fork.
+git push --force-with-lease origin kids || die 1 "Could not push the kids branch to your fork. $PUBLISHED_NOTE"
+PUBLISHED_NOTE="The branch is on your fork, but no release was made."
+
+# wait_for_run <workflow file> <since> <failure exit code>
+# Polls until a run of that workflow for $sha, created at or after <since>, exists.
+wait_for_run() {
+  local workflow="$1" since="$2" fail_code="$3" n=0 list id=""
+  while [ "$n" -lt "$MAX_POLLS" ]; do
+    list="$(gh run list --workflow "$workflow" --branch kids --event workflow_dispatch \
+      --json databaseId,headSha,createdAt "${gh_repo[@]}" 2>/dev/null || true)"
+    id="$(printf '%s' "$list" | jq -r --arg sha "$sha" --arg since "$since" \
+      '[.[]? | select(.headSha == $sha and .createdAt >= $since)] | sort_by(.createdAt) | last | .databaseId // empty' 2>/dev/null || true)"
+    if [ -n "$id" ]; then
+      RUN_ID="$id"
+      return 0
+    fi
+    n=$((n + 1))
+    sleep "$POLL_SECONDS"
+  done
+  die "$fail_code" "GitHub never started the $workflow run. $PUBLISHED_NOTE" \
+    "Look at the Actions tab of your fork, then run kids/update again."
+}
+
+# 7. Start the build pipeline.
+started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+gh workflow run build-pipeline.yml --ref kids "${gh_repo[@]}" \
+  || die 3 "Could not start the build on GitHub. $PUBLISHED_NOTE"
+wait_for_run build-pipeline.yml "$started" 3
+build_id="$RUN_ID"
+
+# 8. Wait for it to finish.
+build_url="$(gh run view "$build_id" --json url "${gh_repo[@]}" | jq -r .url)"
+say "Build: $build_url"
+gh run watch "$build_id" "${gh_repo[@]}" || true
+
+# 9. Gate on the two jobs that matter.
+run_json="$(gh run view "$build_id" --json jobs "${gh_repo[@]}")" \
+  || die 3 "Could not read the build result. See $build_url" "$PUBLISHED_NOTE"
+gate_failed=0
+for job in "Browser Tests" "Build (Android)"; do
+  if ! printf '%s' "$run_json" | jq -e --arg n "$job" '[.jobs[]? | select(.name == $n) | .conclusion] | index("success") != null' >/dev/null; then
+    say "$job did not pass."
+    gate_failed=1
+  fi
+done
+if [ "$gate_failed" -ne 0 ]; then
+  say "Build: $build_url"
+  say "Nothing was published."
+  exit 3
+fi
+
+# 10. Start the release and wait for it.
+started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+gh workflow run kids-release.yml --ref kids -f "run_id=$build_id" -f "tag=$tag" "${gh_repo[@]}" \
+  || die 4 "Could not start the release on GitHub. No release was made."
+wait_for_run kids-release.yml "$started" 4
+release_id="$RUN_ID"
+release_url="$(gh run view "$release_id" --json url "${gh_repo[@]}" | jq -r .url)"
+say "Release: $release_url"
+gh run watch "$release_id" "${gh_repo[@]}" || true
+conclusion="$(gh run view "$release_id" --json conclusion "${gh_repo[@]}" | jq -r .conclusion)"
+if [ "$conclusion" != "success" ]; then
+  die 4 "The release did not finish successfully: $release_url" "No release was made."
+fi
+
+# 11. Done.
+say "Released: $(gh release view "$tag" "${gh_repo[@]}" --json url -q .url)"
