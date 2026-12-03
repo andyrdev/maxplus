@@ -33,22 +33,25 @@ case "$1 $2" in
     exit 1
     ;;
   "workflow run")
+    : > "$fx/dispatched_$3"
     case "$3" in kids-release.yml) : > "$fx/released" ;; esac
     exit 0
     ;;
   "run list")
     case "$*" in
-      *kids-release.yml*) id=222 ;;
-      *) id=111 ;;
+      *kids-release.yml*) wf=kids-release.yml; id=222 ;;
+      *) wf=build-pipeline.yml; id=111 ;;
     esac
-    # Two decoys that the script must ignore: an old run of this commit and
-    # a fresh run of another commit.
-    fresh=",{\"databaseId\":$id,\"headSha\":\"$sha\",\"createdAt\":\"$now\"}"
-    [ -e "$fx/no_fresh_run" ] && fresh=""
-    cat <<JSON
-[{"databaseId":999,"headSha":"$sha","createdAt":"2000-01-01T00:00:00Z"},
- {"databaseId":998,"headSha":"0000000000000000000000000000000000000000","createdAt":"2999-01-01T00:00:00Z"}$fresh]
-JSON
+    # A run of this very commit already existed before the dispatch (its id is
+    # higher than the new one, so picking it by "newest" would be wrong).
+    out="{\"databaseId\":999,\"headSha\":\"$sha\"}"
+    if [ -e "$fx/dispatched_$wf" ]; then
+      # After a dispatch: a new run of another commit (highest id) and,
+      # unless the case says otherwise, the new run of this commit.
+      out="$out,{\"databaseId\":9999,\"headSha\":\"0000000000000000000000000000000000000000\"}"
+      [ -e "$fx/no_fresh_run" ] || out="$out,{\"databaseId\":$id,\"headSha\":\"$sha\"}"
+    fi
+    echo "[$out]"
     exit 0
     ;;
   "run watch")
@@ -212,13 +215,28 @@ check "release dispatched" log_has "workflow run kids-release.yml"
 check "gives release run url" out_has "actions/runs/222"
 finish "release failed"
 
-# 9. (extra) only an old run of this commit exists: the script must not adopt it
+# 10. (extra) second run while the rebase is still stopped
+new_env
+upstream_commit app.txt "upstream-edit"$'\ntwo\nthree'
+run_update
+: > "$KIDS_GH_LOG"
+run_update
+check "exit 1" rc_is 1
+check "mentions rebase --continue" out_has "git rebase --continue"
+check "mentions rebase --abort" out_has "git rebase --abort"
+check "says nothing published" out_has "Nothing was published."
+check "no checkout advice" bash -c '! grep -Fq "git checkout" <<<"$0"' "$OUT"
+check "no gh calls" no_gh_calls
+check "rebase still in progress" rebase_running
+finish "rerun during rebase"
+
+# 9. (extra) only a pre-existing run of this commit exists: the script must not adopt it
 new_env
 upstream_commit other.txt "x"
 : > "$FX/no_fresh_run"
 run_update
 check "exit 3" rc_is 3
 check "no release dispatch" log_lacks "kids-release.yml"
-finish "stale run ignored"
+finish "existing run ignored"
 
 exit "$FAILED"

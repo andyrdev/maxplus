@@ -32,14 +32,18 @@ for remote in upstream origin; do
   grep -qx "$remote" <<<"$remotes" || die 1 "The git remote '$remote' is missing. Add it, then run kids/update again."
 done
 
+for d in rebase-merge rebase-apply; do
+  if [ -d "$(git rev-parse --git-path "$d")" ]; then
+    die 1 "A rebase is still in progress. Nothing was published." \
+      "Fix the conflicted files, then run: git add <files> && git rebase --continue && kids/update" \
+      "To give up and go back: git rebase --abort"
+  fi
+done
+
 branch="$(git symbolic-ref --short -q HEAD || true)"
 [ "$branch" = "kids" ] || die 1 "You are on '${branch:-no branch}', not 'kids'. Run: git checkout kids"
 
 [ -z "$(git status --porcelain)" ] || die 1 "There are uncommitted changes. Commit or discard them, then run kids/update again."
-
-for d in rebase-merge rebase-apply; do
-  [ ! -d "$(git rev-parse --git-path "$d")" ] || die 1 "A rebase is already in progress. Finish it (git rebase --continue) or give up (git rebase --abort), then run kids/update again."
-done
 
 # gh must talk to the fork, never to upstream: take owner/name from origin.
 origin_url="$(git config --get remote.origin.url)"
@@ -83,15 +87,21 @@ fi
 git push --force-with-lease origin kids || die 1 "Could not push the kids branch to your fork. $PUBLISHED_NOTE"
 PUBLISHED_NOTE="The branch is on your fork, but no release was made."
 
-# wait_for_run <workflow file> <since> <failure exit code>
-# Polls until a run of that workflow for $sha, created at or after <since>, exists.
+# run_ids <workflow file>: ids of the runs GitHub currently lists, one per line.
+run_ids() {
+  gh run list --workflow "$1" --branch kids --event workflow_dispatch \
+    --json databaseId,headSha "${gh_repo[@]}" 2>/dev/null || true
+}
+
+# wait_for_run <workflow file> <ids seen before dispatch> <failure exit code>
+# Polls until a run of that workflow for $sha appears whose id was not seen
+# before the dispatch (no clock comparison). Several new ones: the newest id.
 wait_for_run() {
-  local workflow="$1" since="$2" fail_code="$3" n=0 list id=""
+  local workflow="$1" before="$2" fail_code="$3" n=0 list id=""
   while [ "$n" -lt "$MAX_POLLS" ]; do
-    list="$(gh run list --workflow "$workflow" --branch kids --event workflow_dispatch \
-      --json databaseId,headSha,createdAt "${gh_repo[@]}" 2>/dev/null || true)"
-    id="$(printf '%s' "$list" | jq -r --arg sha "$sha" --arg since "$since" \
-      '[.[]? | select(.headSha == $sha and .createdAt >= $since)] | sort_by(.createdAt) | last | .databaseId // empty' 2>/dev/null || true)"
+    list="$(run_ids "$workflow")"
+    id="$(printf '%s' "$list" | jq -r --arg sha "$sha" --argjson before "$before" \
+      '[.[]? | select(.headSha == $sha and ((.databaseId | IN($before[])) | not)) | .databaseId] | max // empty' 2>/dev/null || true)"
     if [ -n "$id" ]; then
       RUN_ID="$id"
       return 0
@@ -103,11 +113,19 @@ wait_for_run() {
     "Look at the Actions tab of your fork, then run kids/update again."
 }
 
+# seen_ids <workflow file>: ids of existing runs as a JSON array.
+seen_ids() {
+  local list
+  list="$(gh run list --workflow "$1" --branch kids --event workflow_dispatch \
+    --json databaseId,headSha "${gh_repo[@]}")" || return 1
+  printf '%s' "$list" | jq -c '[.[]?.databaseId]' 2>/dev/null || printf '[]'
+}
+
 # 7. Start the build pipeline.
-started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+seen="$(seen_ids build-pipeline.yml)"
 gh workflow run build-pipeline.yml --ref kids "${gh_repo[@]}" \
   || die 3 "Could not start the build on GitHub. $PUBLISHED_NOTE"
-wait_for_run build-pipeline.yml "$started" 3
+wait_for_run build-pipeline.yml "$seen" 3
 build_id="$RUN_ID"
 
 # 8. Wait for it to finish.
@@ -132,10 +150,10 @@ if [ "$gate_failed" -ne 0 ]; then
 fi
 
 # 10. Start the release and wait for it.
-started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+seen="$(seen_ids kids-release.yml)"
 gh workflow run kids-release.yml --ref kids -f "run_id=$build_id" -f "tag=$tag" "${gh_repo[@]}" \
   || die 4 "Could not start the release on GitHub. No release was made."
-wait_for_run kids-release.yml "$started" 4
+wait_for_run kids-release.yml "$seen" 4
 release_id="$RUN_ID"
 release_url="$(gh run view "$release_id" --json url "${gh_repo[@]}" | jq -r .url)"
 say "Release: $release_url"
