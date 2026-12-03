@@ -2,7 +2,7 @@ import { writable, get as getStoreValue, readable } from "svelte/store";
 import API from "$lib/stores/api";
 import { saveChats, getChat } from "$lib/stores/messages";
 import { showAlert } from "$lib/utils/alert";
-import { isBlockedChannel } from "$lib/kids/channelBlock";
+import { isBlockedChannel, isBlockedProfile, verifiedInfo } from "$lib/kids/channelBlock";
 import { openScreen, openDrawer, openSheet, openDialog, openViewer, dismissLayer } from "$lib/services/layerManager";
 
 const data = writable({
@@ -79,7 +79,7 @@ export async function openChat(rawChatId, jumpTarget = null) {
   }
 
   if (openedChats.findIndex(id => String(id) === String(chatId)) === -1) {
-    let chat = chatEntry.getInfo();
+    let chat = verifiedInfo(chatEntry.getInfo());
 
     if (!chat) {
       const response = await getStoreValue(API).getChat(chatId);
@@ -89,9 +89,9 @@ export async function openChat(rawChatId, jumpTarget = null) {
       }
 
       const info = response.chats[0];
-      if (isBlockedChannel(info)) return;
       chatEntry.chatInfo.set(info);
       await saveChats([ info ]);
+      if (isBlockedChannel(info)) return;
     }
 
     data.update(s => ({
@@ -180,7 +180,7 @@ export function closeSettingsPage() {
 let profileLayerStack = [];
 
 export async function openProfile(config = {}) {
-  if (config.userId == null && isBlockedChannel(config.chatId)) return null;
+  if (isBlockedProfile(config)) return null;
   const mod = await import("$components/ProfileModal.svelte");
   // Only dismiss existing profile if explicitly requested or if opening a new root chat profile
   if (config.replace && profileLayerStack.length > 0) {

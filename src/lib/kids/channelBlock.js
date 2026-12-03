@@ -10,7 +10,20 @@ export const CHANNELS_HIDDEN = true;
 const blocked = writable(new Set());
 
 export function isChannel(chat) {
-  return chat?.type === "CHANNEL";
+  return String(chat?.type || "").toUpperCase() === "CHANNEL";
+}
+
+// A message for a chat with no cached info makes upstream invent placeholder info
+// { id, type: "DIALOG", lastMessage, ... } with no participants. It says nothing
+// about the real type (it may be a channel), so it counts as no info at all.
+// Real dialogs from the server always carry a participants object.
+export function verifiedInfo(info) {
+  if (info && typeof info === "object"
+    && String(info.type || "").toUpperCase() === "DIALOG"
+    && (info.participants === null || typeof info.participants !== "object")) {
+    return null;
+  }
+  return info;
 }
 
 function setBlocked(id, shouldBlock) {
@@ -54,5 +67,10 @@ export function withoutChannels(chats) {
 }
 
 export function withoutChannelResults(list) {
-  return Array.isArray(list) ? list.filter((item) => !isChannel(item?.chat)) : list;
+  return Array.isArray(list) ? list.filter((item) => !isBlockedChannel(item?.chat)) : list;
+}
+
+// A profile opened for a chat (no userId) that is a channel.
+export function isBlockedProfile(config) {
+  return config?.userId == null && isBlockedChannel(config?.chatId);
 }

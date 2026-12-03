@@ -20,6 +20,20 @@ async function addChat(page, chat) {
   }, chat);
 }
 
+// A message for a chat with no cached info makes upstream invent a placeholder
+// { id, type: "DIALOG", lastMessage, ... } with no participants and no title.
+// The API (window.__API.getChat) knows the real chat.
+async function addPlaceholder(page, real) {
+  await page.evaluate(async (c) => {
+    const { currentRealChats } = await import("/src/lib/stores/api.js");
+    const { getChat } = await import("/src/lib/stores/messages.js");
+    window.__API.chats.push(c);
+    const lastMessage = { id: "p" + c.id, chatId: c.id, sender: 20002, text: "placeholder message", time: 1700000060000, status: 1 };
+    getChat(c.id).chatInfo.set({ id: c.id, type: "DIALOG", lastMessage, lastEventTime: lastMessage.time, newMessages: 1 });
+    currentRealChats.update((ids) => [c.id, ...(ids || [])]);
+  }, real);
+}
+
 async function openById(page, id) {
   await page.evaluate(async (chatId) => {
     const { openChat } = await import("/src/lib/stores/session.js");
@@ -97,6 +111,29 @@ test.describe("kids build: no channels", () => {
     await openById(page, 50009);
     await expect(page.locator(".chat-window")).toHaveCount(0);
     await expect(page.getByText("Synthetic Channel")).toHaveCount(0);
+  });
+
+  test("a channel that arrived as a placeholder dialog does not open", async ({ page }) => {
+    await ready(page);
+    await addPlaceholder(page, { ...CHANNEL, id: 50011 });
+    // Control: the placeholder row is listed before the open.
+    await expect(page.locator(".chat-item")).toHaveCount(3);
+    await openById(page, 50011);
+    await expect(page.locator(".chat-window")).toHaveCount(0);
+    // The real type is now known, so the row leaves the list by itself.
+    await expect(page.locator(".chat-item")).toHaveCount(2);
+    await expect(page.getByText("Synthetic Channel")).toHaveCount(0);
+  });
+
+  test("a real dialog that arrived as a placeholder still opens", async ({ page }) => {
+    await ready(page);
+    await addPlaceholder(page, {
+      id: 50012, type: "DIALOG", title: "Fetched Dialog",
+      participants: { 10001: 1700000000000, 20002: 1700000005000 }, newMessages: 1,
+    });
+    await expect(page.locator(".chat-item")).toHaveCount(3);
+    await openById(page, 50012);
+    await expect(page.locator(".chat-window")).toHaveCount(1);
   });
 
   test("groups and private chats still open", async ({ page }) => {

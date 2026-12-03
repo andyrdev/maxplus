@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { writable, get } from "svelte/store";
 import {
   CHANNELS_HIDDEN, isChannel, trackChatInfo, isBlockedChannel,
-  hideChannels, withoutChannelResults, withoutChannels,
+  hideChannels, withoutChannelResults, withoutChannels, verifiedInfo, isBlockedProfile,
 } from "../src/lib/kids/channelBlock.js";
 
 test.describe("kids channel block", () => {
@@ -13,6 +13,47 @@ test.describe("kids channel block", () => {
     expect(isChannel({ type: "DIALOG" })).toBe(false);
     expect(isChannel(null)).toBe(false);
     expect(isChannel(undefined)).toBe(false);
+  });
+
+  test("isChannel ignores the case of the type", () => {
+    expect(isChannel({ type: "channel" })).toBe(true);
+    expect(isChannel({ type: "Channel" })).toBe(true);
+    expect(isChannel({ type: "dialog" })).toBe(false);
+    expect(isChannel({ type: 7 })).toBe(false);
+  });
+
+  test("verifiedInfo rejects the placeholder made for an unknown chat", () => {
+    const lastMessage = { id: 1, chatId: 600, text: "hi", time: 1700000000000 };
+    expect(verifiedInfo({ id: 600, type: "DIALOG", lastMessage, lastEventTime: 1, newMessages: 1 })).toBeNull();
+    expect(verifiedInfo({ id: 600, type: "dialog", lastMessage })).toBeNull();
+    expect(verifiedInfo({ id: 600, type: "DIALOG" })).toBeNull();
+    expect(verifiedInfo({ id: 600, type: "DIALOG", participants: null })).toBeNull();
+    expect(verifiedInfo({ id: 600, type: "DIALOG", participants: "10001" })).toBeNull();
+  });
+
+  test("verifiedInfo keeps real chat info unchanged", () => {
+    const dialog = { id: 601, type: "DIALOG", participants: { 10001: 1, 20002: 2 } };
+    const emptyDialog = { id: 602, type: "DIALOG", participants: {} };
+    const group = { id: 603, type: "CHAT" };
+    const channel = { id: 604, type: "CHANNEL" };
+    expect(verifiedInfo(dialog)).toBe(dialog);
+    expect(verifiedInfo(emptyDialog)).toBe(emptyDialog);
+    expect(verifiedInfo(group)).toBe(group);
+    expect(verifiedInfo(channel)).toBe(channel);
+    expect(verifiedInfo(null)).toBeNull();
+    expect(verifiedInfo(undefined)).toBeUndefined();
+  });
+
+  test("isBlockedProfile blocks a channel's chat profile only", () => {
+    trackChatInfo(700, writable({ id: 700, type: "CHANNEL" }));
+    expect(isBlockedProfile({ chatId: 700 })).toBe(true);
+    expect(isBlockedProfile({ chatId: "700" })).toBe(true);
+    expect(isBlockedProfile({ chatId: { id: 701, type: "CHANNEL" } })).toBe(true);
+    expect(isBlockedProfile({ chatId: 700, userId: 20002 })).toBe(false);
+    expect(isBlockedProfile({ chatId: 702 })).toBe(false);
+    expect(isBlockedProfile({})).toBe(false);
+    expect(isBlockedProfile(undefined)).toBe(false);
+    expect(isBlockedProfile(null)).toBe(false);
   });
 
   test("treats numeric and string ids alike", () => {
@@ -87,5 +128,11 @@ test.describe("kids channel block", () => {
     expect(withoutChannelResults(list)).toEqual([list[1], list[2]]);
     expect(withoutChannelResults(undefined)).toBeUndefined();
     expect(withoutChannelResults(null)).toBeNull();
+  });
+
+  test("withoutChannelResults drops hits whose chat is already known as a channel", () => {
+    trackChatInfo(800, writable({ id: 800, type: "CHANNEL" }));
+    const list = [{ chat: { id: 800 } }, { chat: { id: 801, type: "channel" } }, { chat: { id: 802, type: "CHAT" } }];
+    expect(withoutChannelResults(list)).toEqual([list[2]]);
   });
 });
