@@ -5,6 +5,7 @@ import { goto } from "$app/navigation";
 import { page } from "$app/stores";
 
 import { currentPresence, clearPresenceCache } from "$lib/stores/presence";
+import { hideChannels } from "$lib/kids/channelBlock";
 
 export const currentUser = writable(undefined);
 export const currentUserDetails = writable(undefined);
@@ -13,7 +14,7 @@ export const currentlySyncing = writable(false);
 export const currentFolders = writable([]);
 export { currentPresence };
 export const serverConfig = writable({});
-export const currentRealChats = writable([]);
+export const currentRealChats = hideChannels(writable([]));
 export const currentRealContacts = writable([]);
 
 import MobileApi from "$lib/api/MobileApi";

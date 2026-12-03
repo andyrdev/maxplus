@@ -2,6 +2,7 @@ import { writable, get as getStoreValue, readable } from "svelte/store";
 import API from "$lib/stores/api";
 import { saveChats, getChat } from "$lib/stores/messages";
 import { showAlert } from "$lib/utils/alert";
+import { isBlockedChannel } from "$lib/kids/channelBlock";
 import { openScreen, openDrawer, openSheet, openDialog, openViewer, dismissLayer } from "$lib/services/layerManager";
 
 const data = writable({
@@ -43,6 +44,7 @@ export async function openChat(rawChatId, jumpTarget = null) {
   if (rawChatId == null) return;
   const chatId = typeof rawChatId === "object" && rawChatId !== null ? rawChatId.id : rawChatId;
   if (chatId == null) return;
+  if (isBlockedChannel(chatId)) return;
 
   if (jumpTarget && (jumpTarget.messageId != null || jumpTarget.time != null)) {
     pendingChatJump.set({
@@ -87,6 +89,7 @@ export async function openChat(rawChatId, jumpTarget = null) {
       }
 
       const info = response.chats[0];
+      if (isBlockedChannel(info)) return;
       chatEntry.chatInfo.set(info);
       await saveChats([ info ]);
     }

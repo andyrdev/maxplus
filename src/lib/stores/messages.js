@@ -1,5 +1,6 @@
 import { writable, get } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
+import { trackChatInfo } from "$lib/kids/channelBlock";
 
 import {
   getCurrentAccount,
@@ -83,7 +84,7 @@ export const getChat = chatId => {
   if (chatsCache[chatId])
     return chatsCache[chatId];
 
-  const chatInfo = writable(null);
+  const chatInfo = trackChatInfo(chatId, writable(null));
   const receivedMessage = writable(null);
   const readReceipt = writable(null);
   const deletedMessages = writable(null);
