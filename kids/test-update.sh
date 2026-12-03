@@ -58,6 +58,21 @@ case "$1 $2" in
     exit 0
     ;;
   "run view")
+    case "$*" in
+      *"--json status"*)
+        # in_progress_<id> holds how many status reads answer in_progress
+        # before the run completes ("forever" never completes).
+        n=0; [ -e "$fx/status_reads_$3" ] && n="$(cat "$fx/status_reads_$3")"
+        echo $((n + 1)) > "$fx/status_reads_$3"
+        limit=0; [ -e "$fx/in_progress_$3" ] && limit="$(cat "$fx/in_progress_$3")"
+        if [ "$limit" = forever ] || [ "$n" -lt "$limit" ]; then
+          echo '{"status":"in_progress"}'
+        else
+          echo '{"status":"completed"}'
+        fi
+        exit 0
+        ;;
+    esac
     if [ "$3" = 222 ]; then
       printf '{"url":"https://github.com/testowner/fork/actions/runs/222","conclusion":"%s","jobs":[]}\n' \
         "$(cat "$fx/release_conclusion")"
@@ -121,6 +136,8 @@ no_gh_calls() { [ ! -s "$KIDS_GH_LOG" ]; }
 log_has() { grep -Eq -- "$1" "$KIDS_GH_LOG"; }
 log_lacks() { ! grep -Eq -- "$1" "$KIDS_GH_LOG"; }
 out_has() { grep -Fq -- "$1" <<<"$OUT"; }
+out_has_re() { grep -Eq -- "$1" <<<"$OUT"; }
+status_reads() { [ "$(cat "$FX/status_reads_$1" 2>/dev/null)" = "$2" ]; }
 rc_is() { [ "$RC" = "$1" ]; }
 origin_unchanged() { [ "$(origin_kids)" = "$ORIGIN_KIDS" ]; }
 rebase_running() { [ -d "$T/work/.git/rebase-merge" ] || [ -d "$T/work/.git/rebase-apply" ]; }
@@ -167,6 +184,7 @@ upstream_commit other.txt "x"
 run_update
 check "exit 0" rc_is 0
 check "says Nothing new" out_has "Nothing new"
+check "prints the tag" out_has_re "^Tag: kids-1\.2\.3-[0-9a-f]{7}$"
 check "no workflow run" log_lacks "workflow run"
 check "nothing pushed" origin_unchanged
 finish "nothing new"
@@ -213,6 +231,7 @@ run_update
 check "exit 4" rc_is 4
 check "release dispatched" log_has "workflow run kids-release.yml"
 check "gives release run url" out_has "actions/runs/222"
+check "exit message names the tag" out_has_re "kids-release\.yml.*run_id=111.*tag=kids-1\.2\.3-[0-9a-f]{7}"
 finish "release failed"
 
 # 10. (extra) second run while the rebase is still stopped
@@ -238,5 +257,40 @@ run_update
 check "exit 3" rc_is 3
 check "no release dispatch" log_lacks "kids-release.yml"
 finish "existing run ignored"
+
+# 11. (extra) the watch returns early while the build is still running
+new_env
+upstream_commit other.txt "x"
+echo 2 > "$FX/in_progress_111"
+run_update
+check "exit 0" rc_is 0
+check "build status read until completed" status_reads 111 3
+check "release status read" status_reads 222 1
+check "says Released:" out_has "Released:"
+finish "build still running after watch"
+
+# 12. (extra) the build never completes while we wait
+new_env
+upstream_commit other.txt "x"
+echo forever > "$FX/in_progress_111"
+run_update
+check "exit 3" rc_is 3
+check "says still running" out_has "still running"
+check "gives build url" out_has "actions/runs/111"
+check "says nothing published" out_has "Nothing was published."
+check "no release dispatch" log_lacks "kids-release.yml"
+finish "build never completes"
+
+# 13. (extra) the release never completes while we wait
+new_env
+upstream_commit other.txt "x"
+echo forever > "$FX/in_progress_222"
+run_update
+check "exit 4" rc_is 4
+check "says still running" out_has "still running"
+check "gives release run url" out_has "actions/runs/222"
+check "exit message names the tag" out_has_re "tag=kids-1\.2\.3-[0-9a-f]{7}"
+check "no Released: line" bash -c '! grep -Fq "Released:" <<<"$0"' "$OUT"
+finish "release never completes"
 
 exit "$FAILED"

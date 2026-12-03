@@ -7,6 +7,8 @@ set -euo pipefail
 
 POLL_SECONDS="${KIDS_POLL_SECONDS:-30}"
 MAX_POLLS=20
+# Waiting for a run to complete after the watch: 240 polls of 30 s is 2 hours.
+DONE_POLLS=240
 
 say() { printf '%s\n' "$*"; }
 die() { local code="$1"; shift; printf '%s\n' "$@"; exit "$code"; }
@@ -76,6 +78,7 @@ sha="$(git rev-parse HEAD)"
 version="$(jq -r .version package.json)"
 { [ -n "$version" ] && [ "$version" != "null" ]; } || die 1 "Could not read the version from package.json. $PUBLISHED_NOTE"
 tag="kids-${version}-${sha:0:7}"
+say "Tag: $tag"
 
 # 5. Already released?
 if release_url="$(gh release view "$tag" "${gh_repo[@]}" --json url -q .url 2>/dev/null)"; then
@@ -121,6 +124,20 @@ seen_ids() {
   printf '%s' "$list" | jq -c '[.[]?.databaseId]' 2>/dev/null || printf '[]'
 }
 
+# wait_until_done <run id> <what> <url> <failure exit code>
+# gh run watch can return early (sleep, network), so poll until the run has
+# really completed before reading its result.
+wait_until_done() {
+  local id="$1" what="$2" url="$3" fail_code="$4" n=0 status
+  while [ "$n" -lt "$DONE_POLLS" ]; do
+    status="$(gh run view "$id" --json status "${gh_repo[@]}" 2>/dev/null | jq -r .status 2>/dev/null || true)"
+    [ "$status" = "completed" ] && return 0
+    n=$((n + 1))
+    sleep "$POLL_SECONDS"
+  done
+  die "$fail_code" "The $what is still running on GitHub: $url" "$PUBLISHED_NOTE"
+}
+
 # 7. Start the build pipeline.
 seen="$(seen_ids build-pipeline.yml)"
 gh workflow run build-pipeline.yml --ref kids "${gh_repo[@]}" \
@@ -132,6 +149,9 @@ build_id="$RUN_ID"
 build_url="$(gh run view "$build_id" --json url "${gh_repo[@]}" | jq -r .url)"
 say "Build: $build_url"
 gh run watch "$build_id" "${gh_repo[@]}" || true
+PUBLISHED_NOTE="Nothing was published. When the build has finished, run kids/update again."
+wait_until_done "$build_id" build "$build_url" 3
+PUBLISHED_NOTE="The branch is on your fork, but no release was made."
 
 # 9. Gate on the two jobs that matter.
 run_json="$(gh run view "$build_id" --json jobs "${gh_repo[@]}")" \
@@ -150,17 +170,22 @@ if [ "$gate_failed" -ne 0 ]; then
 fi
 
 # 10. Start the release and wait for it.
+retry="To retry the release by hand: gh workflow run kids-release.yml --ref kids -f run_id=$build_id -f tag=$tag -R $repo"
+PUBLISHED_NOTE="No release was made. $retry"
 seen="$(seen_ids kids-release.yml)"
 gh workflow run kids-release.yml --ref kids -f "run_id=$build_id" -f "tag=$tag" "${gh_repo[@]}" \
-  || die 4 "Could not start the release on GitHub. No release was made."
+  || die 4 "Could not start the release on GitHub. $PUBLISHED_NOTE"
 wait_for_run kids-release.yml "$seen" 4
 release_id="$RUN_ID"
 release_url="$(gh run view "$release_id" --json url "${gh_repo[@]}" | jq -r .url)"
 say "Release: $release_url"
 gh run watch "$release_id" "${gh_repo[@]}" || true
+PUBLISHED_NOTE="Nothing has been published yet; check the run before retrying. $retry"
+wait_until_done "$release_id" release "$release_url" 4
+PUBLISHED_NOTE="No release was made. $retry"
 conclusion="$(gh run view "$release_id" --json conclusion "${gh_repo[@]}" | jq -r .conclusion)"
 if [ "$conclusion" != "success" ]; then
-  die 4 "The release did not finish successfully: $release_url" "No release was made."
+  die 4 "The release did not finish successfully: $release_url" "$PUBLISHED_NOTE"
 fi
 
 # 11. Done.
