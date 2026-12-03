@@ -27,6 +27,43 @@ async function openById(page, id) {
   }, id);
 }
 
+// openProfile returns the layer promise, which settles only when the layer closes.
+// A blocked call returns null at once; an opened one is still pending after a moment.
+async function profileOutcome(page, chatId) {
+  return page.evaluate(async (id) => {
+    const { openProfile } = await import("/src/lib/stores/session.js");
+    const pending = Symbol("pending");
+    const r = await Promise.race([
+      openProfile({ chatId: id }),
+      new Promise((res) => setTimeout(() => res(pending), 1500)),
+    ]);
+    return r === pending ? "opened" : r == null ? "blocked" : "closed";
+  }, chatId);
+}
+
+// Emits the desktop daemon's background-notify event and returns the native notifications it produced.
+async function backgroundNotify(page, chatId) {
+  return page.evaluate(async (id) => {
+    const shown = [];
+    // The notification plugin falls back to window.Notification outside Tauri.
+    window.Notification = class { static permission = "granted"; constructor(title) { shown.push(title); } };
+    const { setClientNotificationsEnabled } = await import("/src/lib/utils/notifications.js");
+    setClientNotificationsEnabled(true);
+    await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+      event: "session:background-notify",
+      payload: { accountId: 1, chatId: id, senderId: 10002, title: "T", senderName: "S", previewText: "hello", isEncrypted: true, isGroup: true },
+    });
+    await new Promise((r) => setTimeout(r, 800));
+    return shown.length;
+  }, chatId);
+}
+
+async function openSearchAndType(page, query) {
+  await page.getByTitle("Поиск").click();
+  const input = page.getByPlaceholder("Поиск");
+  await input.fill(query);
+}
+
 test.describe("kids build: no channels", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -39,8 +76,10 @@ test.describe("kids build: no channels", () => {
 
   test("a channel is not listed", async ({ page }) => {
     await ready(page);
-    await addChat(page, GROUP);
     await addChat(page, CHANNEL);
+    await addChat(page, GROUP);
+    // The group is added after the channel: once it is rendered, a leaked channel row would be too.
+    await expect(page.getByText("Injected Group")).toBeVisible();
     await expect(page.locator(".chat-item")).toHaveCount(3);
     await expect(page.getByText("Synthetic Channel")).toHaveCount(0);
   });
@@ -65,5 +104,84 @@ test.describe("kids build: no channels", () => {
     await openById(page, 50002);
     await expect(page.locator(".chat-window")).toHaveCount(1);
     await expect(page.locator("#scroll")).toBeVisible();
+  });
+
+  test("a channel profile does not open", async ({ page }) => {
+    await ready(page);
+    await addChat(page, CHANNEL);
+    expect(await profileOutcome(page, CHANNEL.id)).toBe("blocked");
+  });
+
+  test("a group profile still opens", async ({ page }) => {
+    await ready(page);
+    expect(await profileOutcome(page, 50002)).toBe("opened");
+  });
+
+  test("public search results never include a channel", async ({ page }) => {
+    await ready(page);
+    await page.evaluate((c) => {
+      window.__API.searchPublic = async () => ({
+        result: [{ chat: c }, { chat: { id: 50010, type: "CHAT", title: "Public Group Hit" } }],
+      });
+    }, CHANNEL);
+    await openSearchAndType(page, "Synthetic");
+    await expect(page.getByText("Public Group Hit")).toBeVisible();
+    await expect(page.getByText("Synthetic Channel")).toHaveCount(0);
+  });
+
+  test("the new-conversation screen does not offer to create a channel", async ({ page }) => {
+    await ready(page);
+    await page.evaluate(async () => {
+      const { openStartConversation } = await import("/src/lib/stores/session.js");
+      openStartConversation(); // resolves only when the screen closes, so do not await it
+    });
+    await expect(page.getByText("Создать чат")).toBeVisible();
+    await expect(page.getByText("Создать канал")).toHaveCount(0);
+  });
+
+  test("a message search hit in a channel is not listed", async ({ page }) => {
+    await ready(page);
+    await addChat(page, CHANNEL);
+    await page.evaluate((c) => {
+      const hit = (chatId, text) => ({ chatId, message: { id: "m" + chatId, time: 1700000001000, sender: 10002, text } });
+      window.__API.searchMsg = async () => ({ result: [hit(c.id, "needle in a channel"), hit(50002, "needle in a group")] });
+    }, CHANNEL);
+    await openSearchAndType(page, "needle");
+    // The group hit comes in the same result list, so once it shows a leaked channel hit would too.
+    await expect(page.getByText("needle in a group")).toBeVisible();
+    await expect(page.getByText("needle in a channel")).toHaveCount(0);
+  });
+
+  test("a message search hit in a group is still listed", async ({ page }) => {
+    await ready(page);
+    await page.evaluate(() => {
+      window.__API.searchMsg = async () => ({
+        result: [{ chatId: 50002, message: { id: "m2", time: 1700000001000, sender: 10002, text: "needle in a group" } }],
+      });
+    });
+    await openSearchAndType(page, "needle");
+    await expect(page.locator(".section-header", { hasText: "Сообщения" })).toBeVisible();
+  });
+
+  test("the folder editor does not list a channel included in a folder", async ({ page }) => {
+    await ready(page);
+    await addChat(page, CHANNEL);
+    await page.evaluate(async (id) => {
+      const { openFolderEdit } = await import("/src/lib/stores/session.js");
+      openFolderEdit({ id: "f1", title: "Kids folder", include: [id] }); // resolves on close, do not await
+    }, CHANNEL.id);
+    await expect(page.getByText("Добавить чаты")).toBeVisible();
+    await expect(page.getByText("Synthetic Channel")).toHaveCount(0);
+  });
+
+  test("a background notification for a channel is not shown", async ({ page }) => {
+    await ready(page);
+    await addChat(page, CHANNEL);
+    expect(await backgroundNotify(page, CHANNEL.id)).toBe(0);
+  });
+
+  test("a background notification for a group is still shown", async ({ page }) => {
+    await ready(page);
+    expect(await backgroundNotify(page, 50002)).toBe(1);
   });
 });

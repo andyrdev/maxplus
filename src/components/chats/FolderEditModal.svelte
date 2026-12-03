@@ -4,6 +4,7 @@
   import { cubicOut } from "svelte/easing";
   import { get } from "svelte/store";
   import API, { currentRealChats, currentUser } from "$lib/stores/api";
+  import { withoutChannels } from "$lib/kids/channelBlock";
   import { getChat, isChatInUserList } from "$lib/stores/messages";
   import { getContact } from "$lib/stores/contacts";
   import Avatar from "$components/main/Avatar.svelte";
@@ -356,7 +357,7 @@
           <span class="add-chats-text">Добавить чаты</span>
         </button>
 
-        {#each includedChatObjects as chat (chat.id)}
+        {#each withoutChannels(includedChatObjects) as chat (chat.id)}
           <div class="item-divider"></div>
           <div class="chat-member-row">
             <div class="avatar-cell">

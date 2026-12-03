@@ -180,6 +180,7 @@ export function closeSettingsPage() {
 let profileLayerStack = [];
 
 export async function openProfile(config = {}) {
+  if (config.userId == null && isBlockedChannel(config.chatId)) return null;
   const mod = await import("$components/ProfileModal.svelte");
   // Only dismiss existing profile if explicitly requested or if opening a new root chat profile
   if (config.replace && profileLayerStack.length > 0) {

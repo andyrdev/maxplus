@@ -16,6 +16,7 @@ import {
 } from "$lib/utils/images";
 import API, { currentUser } from "$lib/stores/api";
 import { getChat, getChatSettings } from "$lib/stores/messages";
+import { isBlockedChannel } from "$lib/kids/channelBlock";
 import { getCurrentAccount } from "$lib/stores/accounts";
 import { getContactDirect } from "$lib/stores/contacts";
 import { getMessagePreview } from "$lib/utils/text";
@@ -354,6 +355,7 @@ export async function setupPushNotifications() {
 }
 
 export async function newMessage(chatId, chat, contact, message) {
+  if (isBlockedChannel(chatId)) return;
   if (!isClientNotificationsEnabled()) return;
   const resolvedChat = typeof chat?.getInfo === "function" ? chat.getInfo() : chat;
   if (isChatMuted(resolvedChat || chatId)) return;

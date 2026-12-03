@@ -48,6 +48,7 @@
   import DecoyApp from "$components/camouflage/DecoyApp.svelte";
   import { openVpnWarningSheet, closeVpnWarningSheet } from "$lib/stores/session";
   import { setupFetchProxyInterceptor } from "$lib/utils/network";
+  import { isBlockedChannel } from "$lib/kids/channelBlock";
   import { loadProxyConfig, checkVpn, vpnStatus, vpnWarningDismissed } from "$lib/stores/proxySettings";
 
   const pluginGlobalModals = getMountStore("global:modal");
@@ -188,6 +189,7 @@
         try {
           const p = event?.payload;
           if (!p) return;
+          if (isBlockedChannel(p.chatId)) return;
           const [{ isPermissionGranted, sendNotification }, { isClientNotificationsEnabled }, { getLocalFilePath, getFallbackAvatarLocalPath }] = await Promise.all([
             import("@tauri-apps/plugin-notification"),
             import("$lib/utils/notifications.js"),

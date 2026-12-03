@@ -6,6 +6,7 @@
   import { getChat } from "$lib/stores/messages";
   import { getContact, updateContact, getContactDisplayName } from "$lib/stores/contacts";
   import { openChat } from "$lib/stores/session";
+  import { withoutChannelResults, isBlockedChannel } from "$lib/kids/channelBlock";
   import Session from "$lib/stores/session";
   import ChatItem from "$components/chats/ChatItem.svelte";
   import Avatar from "$components/main/Avatar.svelte";
@@ -129,7 +130,7 @@
             item.contact = item.contact.contact || item.contact;
           }
         }
-        searchPublic = list;
+        searchPublic = withoutChannelResults(list);
       } else {
         searchPublic = [];
       }
@@ -301,7 +302,7 @@
         <div class="section-header">Сообщения</div>
         {#each searchMsg as item, i (item.chatId ? `${item.chatId}_${item.message?.id ?? i}` : i)}
           {@const chat = getChat(item.chatId).getInfo()}
-          {#if chat && item.message}
+          {#if chat && item.message && !isBlockedChannel(chat)}
             {@const hl = item.highlights?.[0]}
             <ChatItem
               {chat}

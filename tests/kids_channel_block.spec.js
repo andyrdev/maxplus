@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { writable, get } from "svelte/store";
 import {
   CHANNELS_HIDDEN, isChannel, trackChatInfo, isBlockedChannel,
-  hideChannels, withoutChannelResults,
+  hideChannels, withoutChannelResults, withoutChannels,
 } from "../src/lib/kids/channelBlock.js";
 
 test.describe("kids channel block", () => {
@@ -69,6 +69,13 @@ test.describe("kids channel block", () => {
   test("hideChannels tolerates a non-array value", () => {
     const ids = hideChannels(writable(null));
     expect(get(ids)).toEqual([]);
+  });
+
+  test("withoutChannels drops chats of type CHANNEL and ids already known as channels", () => {
+    trackChatInfo(500, writable({ id: 500, type: "CHANNEL" }));
+    const list = [{ id: 501, type: "CHANNEL" }, { id: 500 }, { id: 502, type: "CHAT" }, { id: 503, type: "DIALOG" }];
+    expect(withoutChannels(list)).toEqual([list[2], list[3]]);
+    expect(withoutChannels(undefined)).toBeUndefined();
   });
 
   test("withoutChannelResults drops channel hits only", () => {

@@ -7,6 +7,7 @@
   import API, { currentRealContacts, currentUser, currentUserDetails } from "$lib/stores/api";
   import { getCachedContacts, getContact, getContactDisplayName } from "$lib/stores/contacts";
   import { openChat, openSafeAvatarPicker, openContactsImport } from "$lib/stores/session";
+  import { CHANNELS_HIDDEN } from "$lib/kids/channelBlock";
   import { openCallSheet } from "$lib/stores/calls";
   import { installSafeAvatar } from "$lib/services/AvatarInstallService";
   import { isMobileAddressBookSupported } from "$lib/services/addressBook";
@@ -344,12 +345,14 @@
             <div class="action-text">Создать чат</div>
           </div>
 
+          {#if !CHANNELS_HIDDEN}
           <div class="action-item" on:click={() => (view = "channel_profile")} role="button" tabindex="0">
             <div class="action-icon action-icon--orange">
               <img src="/icons/edit.svg" alt="" width="20" height="20" />
             </div>
             <div class="action-text">Создать канал</div>
           </div>
+          {/if}
 
           <div class="action-item" on:click={handleCreateCall} role="button" tabindex="0">
             <div class="action-icon action-icon--green">

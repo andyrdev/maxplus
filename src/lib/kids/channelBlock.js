@@ -49,6 +49,10 @@ export function hideChannels(idsStore) {
   };
 }
 
+export function withoutChannels(chats) {
+  return Array.isArray(chats) ? chats.filter((chat) => !isBlockedChannel(chat)) : chats;
+}
+
 export function withoutChannelResults(list) {
   return Array.isArray(list) ? list.filter((item) => !isChannel(item?.chat)) : list;
 }
