@@ -23,7 +23,7 @@ jobs:
   release:
     name: Publish kids release
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Validate inputs
         env:
@@ -43,6 +43,53 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+
+      - name: Bind the tag to this commit and version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version package.json)
+          if [ -z "$version" ] || [ "$version" = "null" ]; then
+            echo "::error::could not read the version from package.json"
+            exit 1
+          fi
+          want_sha="${GITHUB_SHA:0:7}"
+          if [ "${TAG##*-}" != "$want_sha" ]; then
+            echo "::error::tag $TAG does not end in $want_sha, the commit this workflow runs on"
+            exit 1
+          fi
+          tag_version="${TAG#kids-}"
+          tag_version="${tag_version%-*}"
+          if [ "$tag_version" != "$version" ]; then
+            echo "::error::tag $TAG does not carry version $version from package.json"
+            exit 1
+          fi
+
+      # Run our own channel specs here, so the release does not depend on
+      # upstream's test command (a stray test.only, a changed testMatch, ...).
+      - name: Check the kids specs are present
+        run: |
+          set -euo pipefail
+          for spec in tests/kids_channel_block.spec.js tests/kids_no_channels.spec.js; do
+            if [ ! -s "$spec" ]; then
+              echo "::error::$spec is missing or empty"
+              exit 1
+            fi
+          done
+
+      - uses: oven-sh/setup-bun@v2
+
+      - run: bun install --frozen-lockfile
+
+      - run: python3 tools/generate_decoy_icons.py
+
+      - run: bun x svelte-kit sync
+
+      - run: bun x playwright install --with-deps firefox
+
+      - name: Run the kids specs
+        run: bun x playwright test tests/kids_channel_block.spec.js tests/kids_no_channels.spec.js --forbid-only
 
       - name: Verify the pipeline run
         env:
@@ -143,11 +190,14 @@ jobs:
             echo "::error::could not find a common commit with upstream main"
             exit 1
           fi
-          sed "s/{{UPSTREAM}}/$upstream/" kids/release-notes.md > "$RUNNER_TEMP/notes.md"
-          if grep -q '{{UPSTREAM}}' "$RUNNER_TEMP/notes.md"; then
-            echo "::error::release notes placeholder was not filled"
-            exit 1
-          fi
+          source_url="https://github.com/${GITHUB_REPOSITORY}/tree/kids"
+          sed -e "s|{{UPSTREAM}}|$upstream|" -e "s|{{SOURCE}}|$source_url|" kids/release-notes.md > "$RUNNER_TEMP/notes.md"
+          for placeholder in '{{UPSTREAM}}' '{{SOURCE}}'; do
+            if grep -qF "$placeholder" "$RUNNER_TEMP/notes.md"; then
+              echo "::error::release notes placeholder $placeholder was not filled"
+              exit 1
+            fi
+          done
 
       - name: Publish release
         env:
