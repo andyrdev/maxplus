@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-const CHANNEL = { id: 50003, type: "CHANNEL", title: "Synthetic Channel", participants: {}, newMessages: 5 };
+const CHANNEL = { id: 50003, type: "CHANNEL", title: "Synthetic Channel", participants: { 10001: 1700000000000 }, isMember: true, newMessages: 5 };
 const GROUP = { id: 50004, type: "CHAT", title: "Injected Group", participants: { 10001: 1700000000000 }, isMember: true, newMessages: 0 };
 
 async function ready(page) {
