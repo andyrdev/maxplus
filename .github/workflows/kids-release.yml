@@ -157,10 +157,13 @@ jobs:
               return 1
             fi
             certs=$("$bt_dir/apksigner" verify --print-certs "$apk")
-            digests=$(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: *//p' <<<"$certs" | tr -d ':' | tr 'A-F' 'a-f')
+            # apksigner labels the line by signature scheme ("Signer #1", "V2 Signer:",
+            # ...), and may repeat one certificate per scheme. Take every signer
+            # certificate digest, ignore the source stamp, and require one distinct key.
+            digests=$(grep -v '^Source Stamp' <<<"$certs" | sed -n 's/^.*certificate SHA-256 digest: *//p' | tr -d ': ' | tr 'A-F' 'a-f' | sort -u)
             count=$(grep -c . <<<"$digests" || true)
             if [ "$count" -ne 1 ]; then
-              echo "::error::$apk must have exactly one signer certificate, found $count"
+              echo "::error::$apk must be signed with exactly one certificate, found $count"
               return 1
             fi
             digest=$(head -n 1 <<<"$digests")
