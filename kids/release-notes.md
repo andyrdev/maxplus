@@ -1,6 +1,6 @@
 This is an unofficial, modified build of Max+ with channels hidden. Groups and private chats work as usual. The source is on the [`kids` branch of this repository]({{SOURCE}}), under the GPL-3.0 licence.
 
-There are two files. Pick one.
+For Android there are two files. Pick one.
 
 ## Push (`...-push-official-id.apk`)
 

@@ -25,7 +25,8 @@ kids/update
 
 It downloads the latest upstream code, re-applies the channel block, pushes
 the result to the fork, builds on GitHub (about 35 minutes), and publishes a
-release with two APKs. It can end in four ways.
+release with two APKs and, when its build succeeds, a Mac app. It can end in
+four ways.
 
 **`Released: <link>`** A new release is published. Share the link, or the
 permanent one: `https://github.com/<account>/maxplus/releases/latest`.
@@ -96,6 +97,13 @@ per phone; switching later means uninstalling the first.
   Notifications come through Google push.
 - **`…-standalone.apk`** installs next to the official MAX app. It keeps its
   own background connection, so exempt it from battery saving.
+
+## The Mac app
+
+The same build also produces a Mac app. When that build succeeds, the release
+carries it as `…-macos.dmg`; when it fails, the release goes out without it
+and says so. It is not signed with an Apple certificate, so macOS asks for
+"Open Anyway" in System Settings, Privacy & Security, on first launch.
 
 ## Tests
 

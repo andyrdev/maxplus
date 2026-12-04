@@ -184,6 +184,33 @@ jobs:
           version="${TAG#kids-}"
           mv "$(find apk/fcm -type f -name '*.apk')" "dist/maxplus-kids-$version-push-official-id.apk"
           mv "$(find apk/foss -type f -name '*.apk')" "dist/maxplus-kids-$version-standalone.apk"
+
+      # The Mac app is a by-product of the same pipeline run. It is attached when
+      # its build succeeded; a failed Mac build never blocks the Android release.
+      - name: Add the macOS app if it was built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#kids-}"
+          built=$(gh run view "$RUN_ID" --json jobs | jq -r '
+            [.jobs[] | select(.name == "Build (macOS)")] as $j
+            | if ($j | length) > 0 and ($j | all(.conclusion == "success")) then "yes" else "no" end')
+          if [ "$built" = "yes" ]; then
+            gh run download "$RUN_ID" -n maxplus-macos -D mac
+            count=$(find mac -type f -name '*.dmg' | wc -l)
+            if [ "$count" -ne 1 ]; then
+              echo "::error::expected exactly one macOS dmg, found $count"
+              exit 1
+            fi
+            mv "$(find mac -type f -name '*.dmg')" "dist/maxplus-kids-$version-macos.dmg"
+            echo "MAC_NOTES=kids/release-notes-macos.md" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Build (macOS) did not succeed in run $RUN_ID; releasing without a Mac app"
+            echo "MAC_NOTES=kids/release-notes-no-macos.md" >> "$GITHUB_ENV"
+          fi
           ls dist
 
       - name: Fill release notes
@@ -196,7 +223,16 @@ jobs:
             exit 1
           fi
           source_url="https://github.com/${GITHUB_REPOSITORY}/tree/kids"
-          sed -e "s|{{UPSTREAM}}|$upstream|" -e "s|{{SOURCE}}|$source_url|" kids/release-notes.md > "$RUNNER_TEMP/notes.md"
+          {
+            sed '/^Built from upstream commit:/,$d' kids/release-notes.md
+            cat "$MAC_NOTES"
+            echo
+            sed -n '/^Built from upstream commit:/,$p' kids/release-notes.md
+          } | sed -e "s|{{UPSTREAM}}|$upstream|" -e "s|{{SOURCE}}|$source_url|" > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '^Built from upstream commit: [0-9a-f]\{40\}$' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::release notes are missing the upstream commit line"
+            exit 1
+          fi
           for placeholder in '{{UPSTREAM}}' '{{SOURCE}}'; do
             if grep -qF "$placeholder" "$RUNNER_TEMP/notes.md"; then
               echo "::error::release notes placeholder $placeholder was not filled"
@@ -215,4 +251,4 @@ jobs:
             --title "Max+ Kids $TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             --latest \
-            dist/*-push-official-id.apk dist/*-standalone.apk
+            dist/*
